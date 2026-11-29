@@ -1294,6 +1294,7 @@ let galleryAnalysisItems = [];
 let showcaseMode = false;
 let showcaseImage = null;
 let showcaseItems = [];
+let showcaseFrameVersion = 0;
 let analysisRequestActive = false;
 const CSRF_TOKEN = {{ csrf_token|tojson }};
 
@@ -1968,6 +1969,8 @@ function hideBoardLoading() {
 
 // ── Board-only update (incremental) ───────────────
 async function updateBoardOnly(dataURL, quiet = false) {
+  const frameVersion = showcaseFrameVersion;
+  const isShowcase = showcaseMode;
   const sw = document.getElementById('svgWrapper');
   if (!quiet) {
     if (!hasSvg) document.getElementById('boardEmpty').style.display = 'flex';
@@ -1978,11 +1981,13 @@ async function updateBoardOnly(dataURL, quiet = false) {
       method: 'POST', headers: {'Content-Type':'application/json'},
       body: JSON.stringify({
         image:        dataURL,
-        previous_svg: previousSvg,
+        previous_svg: isShowcase ? '' : previousSvg,
         svg_prompt:   boardPrompt,
+        showcase:     isShowcase,
       })
     }, 90000);
     const res = await r.json();
+    if (frameVersion !== showcaseFrameVersion) return;
     const boardError = res.error || (!r.ok ? 'AI Board request failed.' : '');
 
     if (!quiet) hideBoardLoading();
@@ -2013,8 +2018,9 @@ async function updateBoardOnly(dataURL, quiet = false) {
       if (quiet) toast('✓ AI Board updated');
 
       // New board detected?
-      if (res.is_new_board && previousSvg) {
+      if (!isShowcase && res.is_new_board && previousSvg) {
         setTimeout(() => {
+          if (frameVersion !== showcaseFrameVersion) return;
           if (confirm('⚠️ This looks like a new board — the teacher may have erased it.\n\nStart a fresh board in this class?')) {
             previousSvg = res.svg;  // use new board as the new base
             toast('🆕 New board started');
@@ -2031,6 +2037,7 @@ async function updateBoardOnly(dataURL, quiet = false) {
       toast(`⚠ ${boardError}`, 4500);
     }
   } catch(e) {
+    if (frameVersion !== showcaseFrameVersion) return;
     if (!quiet) {
       hideBoardLoading();
       status('Board update failed: ' + e.message);
@@ -2326,15 +2333,7 @@ async function startShowcaseMode() {
       captures: [],
       showcase: true,
     };
-    lastOrigPng = dataUrl;
-    lastBoardSourceAt = item.created_at || new Date().toISOString();
-    frozenFrameImg = img;
     frozen = true;
-    boardFrozen = true;
-    analysisReady = true;
-    hasSvg = false;
-    previousSvg = '';
-    lastSvgString = '';
     boardId = 0;
     document.getElementById('workspaceEmpty').style.display = 'none';
     document.getElementById('sessionInfo').textContent = `Showcase · ${item.title || 'Demo image'}`;
@@ -2346,13 +2345,9 @@ async function startShowcaseMode() {
     const freezeBtn = document.getElementById('freezeBtn');
     freezeBtn.textContent = '▶  Resume  [Space]';
     freezeBtn.classList.add('frozen');
-    _syncAnalyseBtn();
-    setAiBoardSourceTimestamp(lastBoardSourceAt, 'Showcase image');
     closePanels();
     setView('orig');
-    renderShowcaseFrame();
-    status(`Showcase Mode — using demo image: ${item.title || 'Demo image'}`);
-    await updateBoardOnly(lastOrigPng);
+    await freezeShowcaseFrame();
   } catch (error) {
     if (statusEl) statusEl.textContent = error.message || 'Could not start Showcase Mode.';
     status(`Could not start Showcase Mode: ${error.message || error}`);
@@ -2360,6 +2355,12 @@ async function startShowcaseMode() {
 }
 
 function clearShowcaseMode() {
+  if (showcaseMode) {
+    showcaseFrameVersion++;
+    analysisRequestActive = false;
+    removeTyping();
+    hideBoardLoading();
+  }
   showcaseMode = false;
   showcaseImage = null;
   const badge = document.getElementById('showcaseBadge');
@@ -3478,6 +3479,32 @@ function cssFilter() {
 // ════════════════════════════════════════════════
 //  Freeze → trigger Claude
 // ════════════════════════════════════════════════
+function freezeShowcaseFrame() {
+  showcaseFrameVersion++;
+  renderShowcaseFrame();
+  lastOrigPng = captureCanvasTrimmedPng();
+  lastBoardSourceAt = new Date().toISOString();
+
+  previousSvg = '';
+  lastSvgString = '';
+  hasSvg = false;
+  boardFrozen = false;
+  document.getElementById('svgWrapper').innerHTML = '';
+  setAiBoardSourceTimestamp('');
+
+  analysisRequestActive = false;
+  chatHistory = [];
+  currentAnalysisContext = '';
+  document.getElementById('chatMessages').innerHTML = '';
+  document.getElementById('suggestedQs').style.display = 'none';
+  document.getElementById('chatInputArea').style.display = 'none';
+  document.getElementById('chatInput').value = '';
+  analysisReady = true;
+  _syncAnalyseBtn();
+  status('Showcase — generating a fresh AI Board…');
+  return updateBoardOnly(lastOrigPng);
+}
+
 function toggleFreeze() {
   if (showcaseMode) {
     frozen = !frozen;
@@ -3487,13 +3514,7 @@ function toggleFreeze() {
       btn.textContent = '▶  Resume  [Space]';
       btn.classList.add('frozen');
       badge.style.display = 'block';
-      lastBoardSourceAt = lastBoardSourceAt || new Date().toISOString();
-      lastOrigPng = captureCanvasTrimmedPng();
-      cacheFrozenFrame(lastOrigPng);
-      analysisReady = true;
-      _syncAnalyseBtn();
-      status('SHOWCASE — updating AI Board...');
-      updateBoardOnly(lastOrigPng);
+      freezeShowcaseFrame();
     } else {
       btn.textContent = '❚❚  Freeze  [Space]';
       btn.classList.remove('frozen');
@@ -3558,6 +3579,7 @@ async function runTextAnalysis(options = {}) {
     return;
   }
   const imageData = options.imageData || lastOrigPng;
+  const frameVersion = showcaseFrameVersion;
   if (!imageData || (!options.imageData && (!frozen || !analysisReady))) {
     status('Freeze a frame first');
     return;
@@ -3584,10 +3606,12 @@ async function runTextAnalysis(options = {}) {
         svg_prompt: '',
         session_id: currentSession?.id || '',
         board_id: boardId,
+        showcase: showcaseMode,
       })
     }, 90000);
     let res;
     const raw = await r.text();
+    if (frameVersion !== showcaseFrameVersion) return;
     try {
       res = JSON.parse(raw);
     } catch (_) {
@@ -3620,13 +3644,16 @@ async function runTextAnalysis(options = {}) {
 
     status('Analysis ready — ask follow-up questions below');
   } catch(e) {
+    if (frameVersion !== showcaseFrameVersion) return;
     removeTyping();
     addChatMsg('teacher', 'Error: ' + e.message);
     document.getElementById('analyseBarWrapper').style.display = 'flex';
     status('Analysis failed — ' + e.message);
   } finally {
-    analysisRequestActive = false;
-    removeTyping();
+    if (frameVersion === showcaseFrameVersion) {
+      analysisRequestActive = false;
+      removeTyping();
+    }
   }
 }
 
@@ -4068,6 +4095,7 @@ async function sendChat() {
   const input = document.getElementById('chatInput');
   const msg   = input.value.trim();
   if (!msg) return;
+  const frameVersion = showcaseFrameVersion;
   input.value = '';
   document.getElementById('suggestedQs').style.display = 'none';
 
@@ -4085,11 +4113,13 @@ async function sendChat() {
       })
     });
     const res = await r.json();
+    if (frameVersion !== showcaseFrameVersion) return;
     removeTyping();
     const reply = res.response || 'Sorry, no response.';
     addChatMsg('teacher', reply);
     chatHistory.push({role:'assistant', content: reply});
   } catch(e) {
+    if (frameVersion !== showcaseFrameVersion) return;
     removeTyping();
     addChatMsg('teacher', 'Sorry, there was a connection error. Please try again.');
   }

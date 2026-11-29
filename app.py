@@ -602,7 +602,8 @@ def analyze():
             "svg_prompt": custom_svg_prompt or "",
             "analysis_prompt": custom_analysis_prompt or "",
         })
-        cached = ANALYSIS_CACHE.get(cache_key)
+        fresh_showcase = data.get("showcase") is True and is_admin_user()
+        cached = None if fresh_showcase else ANALYSIS_CACHE.get(cache_key)
         if cached is not None:
             return jsonify({**cached, "quota": quota_snapshot})
 
@@ -621,7 +622,8 @@ def analyze():
             result["svg_error"] = svg_result["error"]
         if analysis_result.get("error"):
             result["error"] = analysis_result["error"]
-        ANALYSIS_CACHE.set(cache_key, result)
+        if not fresh_showcase:
+            ANALYSIS_CACHE.set(cache_key, result)
         QUOTAS.record_event("analysis", {"session_id": data.get("session_id", ""), "board_id": data.get("board_id")})
         QUOTAS.record_event("ai_request", {"route": "/analyze"})
         QUOTAS.record_event("ocr_request", {"route": "/analyze"})
@@ -825,6 +827,9 @@ def update_board():
     img_data     = data.get("image", "")
     previous_svg = data.get("previous_svg", "")
     svg_prompt   = data.get("svg_prompt", None)
+    fresh_showcase = data.get("showcase") is True and is_admin_user()
+    if fresh_showcase:
+        previous_svg = ""
 
     if not img_data:
         return jsonify({"svg": "", "is_new_board": False, "error": "No image"})
@@ -840,7 +845,7 @@ def update_board():
         "previous_svg": previous_svg[:500],
         "svg_prompt": svg_prompt or "",
     })
-    cached = BOARD_CACHE.get(cache_key)
+    cached = None if fresh_showcase else BOARD_CACHE.get(cache_key)
     if cached is not None:
         return jsonify(cached)
 
@@ -849,7 +854,8 @@ def update_board():
     else:
         svg_result = _gen_svg(image_bytes, svg_prompt)
         result = {"svg": svg_result["svg"], "is_new_board": False, "error": svg_result["error"]}
-    BOARD_CACHE.set(cache_key, result)
+    if not fresh_showcase:
+        BOARD_CACHE.set(cache_key, result)
     QUOTAS.record_event("ai_request", {"route": "/update-board"})
     return jsonify(result)
 
