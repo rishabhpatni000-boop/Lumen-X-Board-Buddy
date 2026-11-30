@@ -101,6 +101,22 @@ textarea{min-height:92px;resize:vertical}
       <article class="card"><div class="stat-label">Demo Images</div><div class="stat-value" id="statDemos">0</div></article>
     </section>
 
+    <section class="card" style="margin-top:20px">
+      <h2 class="section-title">Product Mode</h2>
+      <div class="note">Basic is the default for all users. It hides AI and snapshot features and keeps the workspace focused on live viewing, zoom, movement, and filters.</div>
+      <div class="row-actions" style="margin-top:12px;align-items:end">
+        <div style="min-width:220px">
+          <label for="featureMode">Workspace mode</label>
+          <select id="featureMode">
+            <option value="basic">Basic</option>
+            <option value="advanced">Advanced</option>
+          </select>
+        </div>
+        <button class="btn primary" onclick="saveFeatureMode()">Save Product Mode</button>
+      </div>
+      <div id="featureModeStatus" class="note" style="margin-top:10px"></div>
+    </section>
+
     <section class="grid">
       <article class="card">
         <h2 class="section-title">Users And Limits</h2>
@@ -311,10 +327,24 @@ textarea{min-height:92px;resize:vertical}
       }
       const existingDemos = adminState.demos || [];
       adminState = {...data, demos: existingDemos};
+      document.getElementById('featureMode').value = data.feature_mode || 'basic';
       renderUsers();
       document.getElementById('quotaStatus').textContent = (data.warnings || []).length
         ? `Warnings: ${data.warnings.join(' | ')}`
         : '';
+    }
+
+    async function saveFeatureMode() {
+      const mode = document.getElementById('featureMode').value;
+      const resp = await fetch('/api/admin/settings', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({feature_mode: mode})
+      });
+      const data = await resp.json();
+      document.getElementById('featureModeStatus').textContent = resp.ok
+        ? `Saved. New app sessions will use ${data.feature_mode} mode.`
+        : (data.details || data.error || 'Could not save product mode.');
     }
 
     async function saveQuotaOverride() {

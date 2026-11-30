@@ -94,6 +94,89 @@ DATA_DIR = os.getenv(
     os.path.expanduser("~/Desktop/Lumen_Data"),
 )
 
+# Product mode is deliberately global: Basic is the safe default for every
+# user, while the admin dashboard can opt the whole product into Advanced.
+FEATURE_MODE_FILE = os.path.join(DATA_DIR, "app_settings.json")
+FEATURE_MODE_LOCK = threading.Lock()
+FEATURE_MODE_CACHE = {"value": None, "expires_at": 0.0}
+
+
+def _normalize_feature_mode(value) -> str:
+    return "advanced" if str(value or "").strip().lower() == "advanced" else "basic"
+
+
+def _read_local_feature_mode() -> str:
+    try:
+        with open(FEATURE_MODE_FILE, "r", encoding="utf-8") as handle:
+            return _normalize_feature_mode(json.load(handle).get("feature_mode"))
+    except (OSError, ValueError, TypeError):
+        return _normalize_feature_mode(os.getenv("LUMEN_DEFAULT_MODE", "basic"))
+
+
+def _write_local_feature_mode(mode: str):
+    os.makedirs(DATA_DIR, exist_ok=True)
+    temp_path = f"{FEATURE_MODE_FILE}.tmp"
+    with open(temp_path, "w", encoding="utf-8") as handle:
+        json.dump({"feature_mode": mode}, handle)
+    os.replace(temp_path, FEATURE_MODE_FILE)
+
+
+def feature_mode() -> str:
+    now = time.time()
+    with FEATURE_MODE_LOCK:
+        if FEATURE_MODE_CACHE["value"] and FEATURE_MODE_CACHE["expires_at"] > now:
+            return FEATURE_MODE_CACHE["value"]
+        mode = _read_local_feature_mode()
+        try:
+            if neon_database_enabled():
+                row = db_fetch_one("select feature_mode from public.app_settings where id = 'global'")
+                if row:
+                    mode = _normalize_feature_mode(row.get("feature_mode"))
+            elif supabase_config()["url"]:
+                rows, _ = _admin_rest_get("/rest/v1/app_settings", [
+                    ("select", "feature_mode"), ("id", "eq.global"), ("limit", "1"),
+                ])
+                if rows:
+                    mode = _normalize_feature_mode(rows[0].get("feature_mode"))
+        except Exception:
+            # The local file keeps the setting usable during a database migration
+            # or when an older deployment has not run the optional schema change.
+            pass
+        FEATURE_MODE_CACHE.update(value=mode, expires_at=now + 5)
+        return mode
+
+
+def set_feature_mode(value) -> str:
+    mode = _normalize_feature_mode(value)
+    error = None
+    try:
+        if neon_database_enabled():
+            db_fetch_one(
+                """
+                insert into public.app_settings (id, feature_mode, updated_at)
+                values ('global', %s, timezone('utc', now()))
+                on conflict (id) do update set feature_mode = excluded.feature_mode,
+                    updated_at = excluded.updated_at
+                returning feature_mode
+                """,
+                (mode,),
+            )
+        elif supabase_config()["url"]:
+            _admin_rest_upsert("/rest/v1/app_settings", {
+                "id": "global", "feature_mode": mode,
+                "updated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            })
+    except Exception as exc:
+        error = exc
+    try:
+        _write_local_feature_mode(mode)
+    except OSError:
+        if error:
+            raise error
+    with FEATURE_MODE_LOCK:
+        FEATURE_MODE_CACHE.update(value=mode, expires_at=time.time() + 5)
+    return mode
+
 STORAGE = StorageService(DATA_DIR, {"MAX_IMAGE_BYTES": app.config["MAX_IMAGE_BYTES"]} if "MAX_IMAGE_BYTES" in app.config else {"MAX_IMAGE_BYTES": 5 * 1024 * 1024})
 SECURITY = configure_app_security(app, STORAGE.logs_dir)
 anon_api_quota = SECURITY["anon_api_quota"]
@@ -530,6 +613,7 @@ def app_dashboard():
     return render_template(
         "index.html",
         claude_available=CLAUDE_AVAILABLE,
+        feature_mode=feature_mode(),
         **template_auth_context("auth_callback"),
     )
 
@@ -575,6 +659,8 @@ def admin_dashboard():
 @anon_api_quota
 @login_required_api
 def analyze():
+    if feature_mode() != "advanced":
+        return jsonify({"svg": "", "analysis": "", "error": "AI features are disabled in Basic mode."}), 403
     try:
         data, error_response = require_json_payload()
         if error_response:
@@ -644,6 +730,8 @@ def analyze():
 @login_required_api
 def chat():
     """Continue the lesson conversation with Claude Teacher."""
+    if feature_mode() != "advanced":
+        return jsonify({"response": "AI features are disabled in Basic mode."}), 403
     data, error_response = require_json_payload()
     if error_response:
         return error_response
@@ -688,6 +776,8 @@ def chat():
 @anon_api_quota
 @login_required_api
 def save():
+    if feature_mode() != "advanced":
+        return jsonify({"error": "Snapshot features are disabled in Basic mode."}), 403
     data, error_response = require_json_payload()
     if error_response:
         return error_response
@@ -821,6 +911,8 @@ def _order_corners(pts: np.ndarray) -> np.ndarray:
 @login_required_api
 def update_board():
     """Update the AI Board. First call generates fresh; subsequent calls update incrementally."""
+    if feature_mode() != "advanced":
+        return jsonify({"svg": "", "error": "AI features are disabled in Basic mode."}), 403
     data, error_response = require_json_payload()
     if error_response:
         return error_response
@@ -951,6 +1043,8 @@ def api_add_capture(sid):
     except QuotaExceeded as e:
         return jsonify({"error": str(e), "quota": e.quota_snapshot}), 429
     cap_type     = data.get("capture_type", "explicit")  # explicit | latest_freeze | aiboard
+    if feature_mode() != "advanced" and cap_type in {"explicit", "latest_freeze", "aiboard"}:
+        return jsonify({"error": "Snapshots and AI captures are disabled in Basic mode."}), 403
     board_id     = data.get("board_id", 0)
     ts           = datetime.datetime.now(datetime.timezone.utc)
 
@@ -1395,7 +1489,22 @@ def api_admin_overview():
             "daily_uploads": QUOTAS.daily_upload_limit,
         },
         "storage": storage_summary,
+        "feature_mode": feature_mode(),
     })
+
+
+@app.route("/api/admin/settings", methods=["POST"])
+@write_api_limit
+@admin_required_api
+def api_admin_settings():
+    data, error_response = require_json_payload()
+    if error_response:
+        return error_response
+    try:
+        mode = set_feature_mode(data.get("feature_mode"))
+    except Exception as exc:
+        return jsonify({"error": "Could not save feature mode", "details": str(exc)}), 500
+    return jsonify({"ok": True, "feature_mode": mode})
 
 
 @app.route("/api/admin/users/<user_id>/quota", methods=["POST"])

@@ -4,6 +4,16 @@
 
 create extension if not exists pgcrypto;
 
+create table if not exists public.app_settings (
+    id text primary key,
+    feature_mode text not null default 'basic' check (feature_mode in ('basic', 'advanced')),
+    updated_at timestamptz not null default timezone('utc', now())
+);
+
+insert into public.app_settings (id, feature_mode)
+values ('global', 'basic')
+on conflict (id) do nothing;
+
 create table if not exists public.users (
     id uuid primary key default gen_random_uuid(),
     neon_auth_user_id uuid unique references neon_auth."user"(id) on delete set null,

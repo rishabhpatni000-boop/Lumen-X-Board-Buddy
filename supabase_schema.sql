@@ -3,6 +3,16 @@
 
 create extension if not exists pgcrypto;
 
+create table if not exists public.app_settings (
+    id text primary key,
+    feature_mode text not null default 'basic' check (feature_mode in ('basic', 'advanced')),
+    updated_at timestamptz not null default timezone('utc', now())
+);
+
+insert into public.app_settings (id, feature_mode)
+values ('global', 'basic')
+on conflict (id) do nothing;
+
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
 values (
     'lumen-assets',
@@ -129,6 +139,7 @@ grant all on public.usage_events to service_role;
 grant all on public.class_sessions to service_role;
 grant all on public.user_quota_overrides to service_role;
 grant all on public.admin_surveys to service_role;
+grant all on public.app_settings to service_role;
 
 alter table public.users enable row level security;
 alter table public.analysis_history enable row level security;

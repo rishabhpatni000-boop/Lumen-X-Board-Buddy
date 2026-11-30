@@ -527,6 +527,19 @@ body.dark-theme .workspace-empty-card{background:rgba(31,39,46,.92)}
 @media (max-width: 980px){
   #dashboardBar{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
+body.basic-mode #dashboardBar,
+body.basic-mode .view-seg button:not(#btnOrig),
+body.basic-mode #essentialsGroup,
+body.basic-mode #autoFreezeGroup,
+body.basic-mode #newBoardBtn,
+body.basic-mode #lockBtn,
+body.basic-mode #calibrateGroup,
+body.basic-mode #workspacePanelSection{display:none!important}
+body.basic-mode #controls{width:230px}
+body.basic-mode #workspaceEmpty p{max-width:360px}
+body.basic-mode #workspaceEmpty p::after{content:' Basic mode includes live camera, zoom, movement, and image filters.';}
+body.basic-mode #workspaceEmpty p{font-size:0}
+body.basic-mode #workspaceEmpty p::after{font-size:16px}
 @media (max-width: 640px){
   #dashboardBar{grid-template-columns:1fr}
 }
@@ -752,7 +765,7 @@ body.dark-theme .view-seg button.active{
 }
 </style>
 </head>
-<body>
+<body class="{{ feature_mode }}-mode">
 
 <!-- ═══════════════ SESSION MODAL ═══════════════ -->
 <div id="sessionModal" aria-hidden="true">
@@ -1160,7 +1173,7 @@ body.dark-theme .view-seg button.active{
       </div>
     </div>
   </div>
-  <div class="panel-section">
+  <div id="workspacePanelSection" class="panel-section">
     <h4>Workspace</h4>
     <div class="panel-actions">
       <button class="panel-tile" onclick="window.location.href='/history'">
@@ -2622,6 +2635,7 @@ let bDrag = false, bDX = 0, bDY = 0;
 // Analysis font
 let fontSize = 20;
 const authenticatedUser = {{ (current_user or {})|tojson }};
+const FEATURE_MODE = {{ feature_mode|tojson }};
 
 const vid  = document.getElementById('vid');
 const mc   = document.getElementById('mainCanvas');
